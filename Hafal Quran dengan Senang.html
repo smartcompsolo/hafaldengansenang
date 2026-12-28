@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hafal Quran dengan Senang</title>
+<link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef4f1;--page:#fff;--ink:#12302b;--soft:#5d756f;--line:#cfe0da;--main:#0f6b58;--on:#fff;--hi:#fff0b8}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0d1a18;--page:#132421;--ink:#e6f1ed;--soft:#93ada6;--line:#27423c;--main:#54c2a6;--on:#08201a;--hi:#4a4015}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+h1{font-size:1.3rem;margin:8px 0}
+p{color:var(--soft);margin:4px 0 12px}
+#mushaf{background:var(--page);border:3px double var(--main);border-radius:6px;padding:8px 12px;min-height:120px}
+.ln{direction:rtl;text-align:center;font:clamp(1.25rem,5.2vw,1.9rem)/2.3 'Amiri Quran',serif;border-bottom:1px solid var(--line);cursor:pointer}
+.ln.on{background:var(--hi)}
+.hide .ln:not(.on) span{filter:blur(8px)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;align-items:center}
+button,select,input{font:inherit;color:var(--ink);background:var(--page);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+button{cursor:pointer}
+button.p{background:var(--main);color:var(--on);border-color:var(--main);font-weight:600}
+:focus-visible{outline:3px solid var(--main);outline-offset:2px}
+input{width:88px}
+summary{cursor:pointer;margin-top:16px}
+</style>
+</head>
+<body>
+<main>
+<p><strong>Hafal Quran dengan Senang</strong></p>
+<h1 id="judul"></h1>
+<p id="info" aria-live="polite">Memuat…</p>
+<div id="mushaf"></div>
+<div class="row">
+ <button class="p" id="putar">Putar</button>
+ <button id="stop">Berhenti</button>
+ <label>Ulang <input id="ulang" type="number" min="1" max="100"> kali</label>
+ <button id="tutup">Sembunyikan teks</button>
+</div>
+<div class="row">
+ <button class="p" id="selesai">Selesai hari ini</button>
+ <button id="murojaah">Murojaah pekan ini</button>
+ <button id="semua">Murojaah semua</button>
+</div>
+<p id="rekap"></p>
+<details>
+ <summary>Pengaturan</summary>
+ <div class="row"><label>Qari <select id="qari">
+  <option value="6">Al-Husary</option><option value="7">Mishary Alafasy</option><option value="2">Abdul Basit</option><option value="9">Al-Minshawi</option>
+ </select></label></div>
+ <div class="row"><label>Hari murojaah <select id="hari"></select></label></div>
+ <div class="row"><label>Mulai dari halaman <input id="hal" type="number" min="1" max="604"></label><button id="mulai">Terapkan</button></div>
+</details>
+</main>
+<script>
+const $=id=>document.getElementById(id), KEY='hafalan5';
+const HARI=['Ahad','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
+let S={next:{p:1,c:0},log:[],last:'',ulang:40,qari:'6',hari:5};
+try{Object.assign(S,JSON.parse(localStorage.getItem(KEY)||'{}'))}catch(e){}
+if(!S.v){S.v=2;S.ulang=40}
+if(S.next.p<=2)S.next.c=0;
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){$('rekap').textContent='Kemajuan tidak bisa disimpan di browser ini.'}};
+const today=()=>new Date().toLocaleDateString('sv');
+const cache={}, audio=new Audio();
+let view=[], mode='baru', run=0, shown=null;
+
+async function page(p){
+  const k=p+'-'+S.qari;
+  if(cache[k])return cache[k];
+  const r=await fetch(`https://api.quran.com/api/v4/verses/by_page/${p}?words=true&word_fields=text_uthmani,line_number&audio=${S.qari}&per_page=50`);
+  if(!r.ok)throw Error(r.status);
+  const verses=(await r.json()).verses, lines={};
+  for(const v of verses)for(const w of v.words){
+    if(w.page_number&&w.page_number!==p)continue;
+    (lines[w.line_number]=lines[w.line_number]||[]).push({...w,v});
+  }
+  const nums=Object.keys(lines).map(Number).sort((a,b)=>a-b), chunks=[];
+  const per=p<=2?nums.length:5; /* halaman 1 dan 2: satu halaman penuh */
+  for(let i=0;i<nums.length;i+=per)chunks.push(nums.slice(i,i+per).map(n=>({p,n,words:lines[n]})));
+  return cache[k]=chunks;
+}
+
+/* Potongan audio per ayat, hanya sepanjang kata yang ada di baris terpilih */
+function clips(lines){
+  const by=new Map();
+  for(const l of lines)for(const w of l.words){
+    if(w.char_type_name!=='word')continue;
+    if(!by.has(w.v))by.set(w.v,[]);
+    by.get(w.v).push(w.position);
+  }
+  return [...by].map(([v,pos])=>{
+    let url=v.audio.url;
+    if(url.startsWith('//'))url='https:'+url; else if(!url.startsWith('http'))url='https://verses.quran.com/'+url;
+    const seg=(v.audio.segments||[]).map(s=>({pos:+s[s.length-3],a:+s[s.length-2],b:+s[s.length-1]})).filter(s=>pos.includes(s.pos));
+    const utuh=pos.length===v.words.filter(w=>w.char_type_name==='word').length;
+    return {url,a:utuh||!seg.length?0:Math.min(...seg.map(s=>s.a))/1000,b:utuh||!seg.length?Infinity:Math.max(...seg.map(s=>s.b))/1000,keys:pos};
+  });
+}
+
+function playClip(c,id){
+  return new Promise((ok,no)=>{
+    let timer;
+    const done=e=>{clearInterval(timer);audio.onended=audio.onerror=audio.onloadedmetadata=null;e?no(e):ok()};
+    const go=()=>{audio.currentTime=c.a;audio.play().catch(done);
+      timer=setInterval(()=>{if(id!==run||audio.currentTime>=c.b){audio.pause();done()}},40)};
+    audio.onended=()=>done(); audio.onerror=()=>done(Error('audio'));
+    if(audio.src===c.url&&audio.readyState>0)go(); else{audio.onloadedmetadata=go;audio.src=c.url;audio.load()}
+  });
+}
+
+async function play(lines,times){
+  stop(); const id=run;
+  const mark=on=>lines.forEach(l=>l.el.classList.toggle('on',on));
+  try{
+    mark(true);
+    for(let i=1;i<=times&&id===run;i++){
+      $('info').textContent=`Putaran ${i} dari ${times}`;
+      for(const c of clips(lines)){if(id!==run)break;await playClip(c,id)}
+    }
+    if(id===run)$('info').textContent='Selesai diputar. Coba baca tanpa melihat teks.';
+  }catch(e){$('info').textContent='Audio gagal diputar. Periksa internet atau ganti qari, lalu tekan Putar.'}
+  if(id===run)mark(false);
+}
+function stop(){run++;audio.pause();document.querySelectorAll('.on').forEach(e=>e.classList.remove('on'))}
+
+async function show(m){
+  stop(); mode=m; view=[];
+  $('mushaf').textContent=''; $('info').textContent='Memuat…';
+  const sudah=S.last===today()&&S.log.length;
+  let list;
+  if(m==='baru') list=[sudah?S.log[S.log.length-1]:S.next];
+  else{
+    const batas=new Date(Date.now()-6*864e5).toLocaleDateString('sv');
+    list=S.log.filter(x=>m==='semua'||x.d>=batas);
+  }
+  if(!list.length){$('info').textContent='Belum ada hafalan untuk dimurojaah. Tekan “Hafalan baru”.';return}
+  try{
+    for(const x of list)view.push(...((await page(x.p))[x.c]||[]));
+  }catch(e){$('info').textContent='Teks gagal dimuat. Periksa internet lalu muat ulang halaman.';return}
+  if(mode!==m)return;
+  $('mushaf').textContent='';
+  for(const l of view){
+    const d=document.createElement('div');d.className='ln';d.tabIndex=0;d.title='Ulang baris ini saja';
+    const s=document.createElement('span');s.textContent=l.words.map(w=>w.text_uthmani).join(' ');
+    d.append(s);l.el=d;
+    d.onclick=()=>play([l],+$('ulang').value||1);
+    d.onkeydown=e=>{if(e.key==='Enter')d.onclick()};
+    $('mushaf').append(d);
+  }
+  $('judul').textContent=m==='baru'?`Halaman ${list[0].p}`+(list[0].p<=2?' (satu halaman penuh)':`, bagian ${list[0].c+1}`):'Murojaah';
+  const jadwal=new Date().getDay()===+S.hari;
+  $('info').textContent=m!=='baru'?`${list.length} porsi. Ketuk satu baris untuk mengulangnya.`
+    :(sudah?'Porsi hari ini sudah selesai. Besok lanjut ke baris berikutnya.':'Dengarkan, tirukan, lalu ulangi.')+(jadwal?' Hari ini jadwal murojaah pekanan.':'');
+  $('selesai').textContent=m==='baru'?(sudah?'Tambah porsi lagi':'Selesai hari ini'):'Hafalan baru';
+  $('rekap').textContent=`Sudah dihafal: ${S.log.length} porsi.`;
+}
+
+$('selesai').onclick=async()=>{
+  if(mode!=='baru')return show('baru');
+  if(S.last===today()){S.last='';save();return show('baru')}
+  const {p,c}=S.next;
+  try{
+    const n=(await page(p)).length;
+    S.log.push({p,c,d:today()});
+    S.next=c+1<n?{p,c:c+1}:{p:p%604+1,c:0};
+    S.last=today();save();show('baru');
+  }catch(e){$('info').textContent='Belum tersimpan. Periksa internet lalu coba lagi.'}
+};
+$('putar').onclick=()=>view.length&&play(view,+$('ulang').value||1);
+$('stop').onclick=stop;
+$('tutup').onclick=()=>{const h=$('mushaf').classList.toggle('hide');$('tutup').textContent=h?'Tampilkan teks':'Sembunyikan teks'};
+$('murojaah').onclick=()=>show('pekan');
+$('semua').onclick=()=>show('semua');
+HARI.forEach((h,i)=>$('hari').add(new Option(h,i)));
+$('ulang').value=S.ulang;$('qari').value=S.qari;$('hari').value=S.hari;$('hal').value=S.next.p;
+$('ulang').onchange=e=>{S.ulang=+e.target.value||1;save()};
+$('qari').onchange=e=>{S.qari=e.target.value;save();show(mode)};
+$('hari').onchange=e=>{S.hari=+e.target.value;save();show(mode)};
+$('mulai').onclick=()=>{const p=Math.round(+$('hal').value);if(p>=1&&p<=604){S.next={p,c:0};S.last='';save();show('baru')}};
+show('baru');
+</script>
+</body>
+</html>
