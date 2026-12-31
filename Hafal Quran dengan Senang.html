@@ -16,7 +16,10 @@ p{color:var(--soft);margin:4px 0 12px}
 #mushaf{background:var(--page);border:3px double var(--main);border-radius:6px;padding:8px 12px;min-height:120px}
 .ln{direction:rtl;text-align:center;font:clamp(1.25rem,5.2vw,1.9rem)/2.3 'Amiri Quran',serif;border-bottom:1px solid var(--line);cursor:pointer}
 .ln.on{background:var(--hi)}
-.hide .ln:not(.on) span{filter:blur(8px)}
+.hide .ln:not(.on) span,.hide .tambah span{filter:blur(8px)}
+.tambah{text-align:center;color:var(--main);padding:4px 0}
+.tambah small{display:block;font-size:.8rem}
+.tambah span{display:block;direction:rtl;font:clamp(1.15rem,4.6vw,1.6rem)/2.2 'Amiri Quran',serif}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;align-items:center}
 button,select,input{font:inherit;color:var(--ink);background:var(--page);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
 button{cursor:pointer}
@@ -31,6 +34,11 @@ summary{cursor:pointer;margin-top:16px}
 <p><strong>Hafal Quran dengan Senang</strong></p>
 <h1 id="judul"></h1>
 <p id="info" aria-live="polite">Memuat…</p>
+<div class="row">
+ <label>Halaman <input id="hal" type="number" min="1" max="604"></label>
+ <label>Bagian <select id="bag"><option value="0">1</option><option value="1">2</option><option value="2">3</option></select></label>
+ <button id="mulai">Buka</button>
+</div>
 <div id="mushaf"></div>
 <div class="row">
  <button class="p" id="putar">Putar</button>
@@ -50,7 +58,6 @@ summary{cursor:pointer;margin-top:16px}
   <option value="6">Al-Husary</option><option value="7">Mishary Alafasy</option><option value="2">Abdul Basit</option><option value="9">Al-Minshawi</option>
  </select></label></div>
  <div class="row"><label>Hari murojaah <select id="hari"></select></label></div>
- <div class="row"><label>Mulai dari halaman <input id="hal" type="number" min="1" max="604"></label><button id="mulai">Terapkan</button></div>
 </details>
 </main>
 <script>
@@ -68,7 +75,7 @@ let view=[], mode='baru', run=0, shown=null;
 async function page(p){
   const k=p+'-'+S.qari;
   if(cache[k])return cache[k];
-  const r=await fetch(`https://api.quran.com/api/v4/verses/by_page/${p}?words=true&word_fields=text_uthmani,line_number&audio=${S.qari}&per_page=50`);
+  const r=await fetch(`https://api.quran.com/api/v4/verses/by_page/${p}?words=true&word_fields=text_uthmani,line_number&audio=${S.qari}&fields=text_uthmani&per_page=50`);
   if(!r.ok)throw Error(r.status);
   const verses=(await r.json()).verses, lines={};
   for(const v of verses)for(const w of v.words){
@@ -81,7 +88,20 @@ async function page(p){
   return cache[k]=chunks;
 }
 
-/* Potongan audio per ayat, hanya sepanjang kata yang ada di baris terpilih */
+/* Tanda boleh berhenti: sala, qala, mim, jim. Tanda "la" dan titik tiga tidak dipakai. */
+const WAQAF=/[\u06D6\u06D7\u06D8\u06DA]/;
+function titikWaqaf(v){
+  const kata=v.words.filter(w=>w.char_type_name==='word'), stop=new Set();
+  for(const w of kata)if(WAQAF.test(w.text_uthmani))stop.add(w.position);
+  let n=0;
+  for(const t of (v.text_uthmani||'').split(/\s+/)){
+    if(/[\u0621-\u064A\u0671]/.test(t))n++;
+    if(WAQAF.test(t)&&n)stop.add(n);
+  }
+  return {kata,stop};
+}
+
+/* Potongan audio per ayat: mundur dan maju sampai tanda waqaf atau batas ayat */
 function clips(lines){
   const by=new Map();
   for(const l of lines)for(const w of l.words){
@@ -89,12 +109,17 @@ function clips(lines){
     if(!by.has(w.v))by.set(w.v,[]);
     by.get(w.v).push(w.position);
   }
-  return [...by].map(([v,pos])=>{
+  return [...by].map(([v,dipilih])=>{
+    const {kata,stop}=titikWaqaf(v);
+    let awal=Math.min(...dipilih), akhir=Math.max(...dipilih);
+    while(awal>1&&!stop.has(awal-1))awal--;
+    while(akhir<kata.length&&!stop.has(akhir))akhir++;
+    const pos=kata.map(w=>w.position).filter(n=>n>=awal&&n<=akhir);
     let url=v.audio.url;
     if(url.startsWith('//'))url='https:'+url; else if(!url.startsWith('http'))url='https://verses.quran.com/'+url;
     const seg=(v.audio.segments||[]).map(s=>({pos:+s[s.length-3],a:+s[s.length-2],b:+s[s.length-1]})).filter(s=>pos.includes(s.pos));
     const utuh=pos.length===v.words.filter(w=>w.char_type_name==='word').length;
-    return {url,a:utuh||!seg.length?0:Math.min(...seg.map(s=>s.a))/1000,b:utuh||!seg.length?Infinity:Math.max(...seg.map(s=>s.b))/1000,keys:pos};
+    return {url,a:utuh||!seg.length?0:Math.min(...seg.map(s=>s.a))/1000,b:utuh||!seg.length?Infinity:Math.max(...seg.map(s=>s.b))/1000,v,keys:pos,dipilih};
   });
 }
 
@@ -148,6 +173,24 @@ async function show(m){
     d.onkeydown=e=>{if(e.key==='Enter')d.onclick()};
     $('mushaf').append(d);
   }
+  /* tampilkan kata tambahan di luar baris porsi */
+  const ada=new Set(view.flatMap(l=>l.words));
+  const tampil=new Set(view.flatMap(l=>l.words.map(w=>w.v.verse_key+':'+w.position)));
+  const sebelum=[], sesudah=[];
+  for(const c of clips(view))for(const w of c.v.words){
+    if(w.char_type_name!=='word'||!c.keys.includes(w.position)||tampil.has(c.v.verse_key+':'+w.position))continue;
+    (w.position<Math.min(...c.dipilih)?sebelum:sesudah).push(w.text_uthmani);
+  }
+  const tambah=(kata,label,depan)=>{
+    if(!kata.length)return;
+    const d=document.createElement('div');d.className='tambah';
+    const k=document.createElement('small');k.textContent=label;
+    const t=document.createElement('span');t.textContent=kata.join(' ');
+    d.append(k,t);$('mushaf')[depan?'prepend':'append'](d);
+  };
+  tambah(sebelum,'Diulang dari tempat waqaf sebelumnya',true);
+  tambah(sesudah,'Diteruskan sampai tempat waqaf',false);
+  if(m==='baru'){$('hal').value=list[0].p;$('bag').value=list[0].c;$('bag').disabled=list[0].p<=2}
   $('judul').textContent=m==='baru'?`Halaman ${list[0].p}`+(list[0].p<=2?' (satu halaman penuh)':`, bagian ${list[0].c+1}`):'Murojaah';
   const jadwal=new Date().getDay()===+S.hari;
   $('info').textContent=m!=='baru'?`${list.length} porsi. Ketuk satu baris untuk mengulangnya.`
@@ -177,7 +220,14 @@ $('ulang').value=S.ulang;$('qari').value=S.qari;$('hari').value=S.hari;$('hal').
 $('ulang').onchange=e=>{S.ulang=+e.target.value||1;save()};
 $('qari').onchange=e=>{S.qari=e.target.value;save();show(mode)};
 $('hari').onchange=e=>{S.hari=+e.target.value;save();show(mode)};
-$('mulai').onclick=()=>{const p=Math.round(+$('hal').value);if(p>=1&&p<=604){S.next={p,c:0};S.last='';save();show('baru')}};
+$('mulai').onclick=async()=>{const p=Math.round(+$('hal').value);if(!(p>=1&&p<=604))return;
+  const c=p<=2?0:+$('bag').value;
+  let n;
+  try{n=(await page(p)).length}catch(e){$('info').textContent='Halaman gagal dimuat. Periksa internet lalu coba lagi.';return}
+  S.next={p,c:Math.min(c,n-1)};S.last='';save();await show('baru');
+  if(c>=n)$('info').textContent=`Halaman ${p} hanya punya ${n} bagian. Menampilkan bagian ${n}.`;
+};
+$('hal').oninput=()=>{const satu=+$('hal').value<=2;$('bag').disabled=satu;if(satu)$('bag').value='0'};
 show('baru');
 </script>
 </body>
